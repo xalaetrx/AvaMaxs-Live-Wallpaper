@@ -1,0 +1,1450 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Interactive Glitter Live Wallpaper</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #04070f; user-select: none; -webkit-user-select: none; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #error-overlay { display: none; position: fixed; inset: 0; background: rgba(5, 8, 18, 0.94); color: #e6f0ff; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; align-items: center; justify-content: center; padding: 24px; box-sizing: border-box; z-index: 9999; }
+  .error-card { max-width: 560px; width: 100%; background: #0f172a; border: 1px solid #2b4270; border-radius: 14px; padding: 24px 28px; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.7); }
+  .error-card.dragover { border-color: #66b8ff; background: #15223d; }
+  .error-card h2 { margin: 0 0 12px; font-size: 20px; color: #ff6b8b; }
+  .error-card p { margin: 0 0 12px; font-size: 14px; line-height: 1.5; color: #b8c7e0; }
+  .error-card ul { margin: 8px 0 16px; padding-left: 20px; font-family: monospace; font-size: 13px; color: #7cc4ff; }
+  .btn-row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+  .file-btn { background: #2563eb; color: #ffffff; border: none; border-radius: 8px; padding: 10px 16px; font-size: 14px; font-weight: 600; cursor: pointer; transition: background 0.15s; }
+  .file-btn:hover { background: #3b82f6; }
+  .file-btn.secondary { background: #1e293b; border: 1px solid #3b527e; }
+  .file-btn.secondary:hover { background: #283750; }
+</style>
+</head>
+<body>
+<canvas id="glcanvas"></canvas>
+<div id="error-overlay">
+  <div class="error-card" id="drop-card">
+    <h2 id="error-title">Browser Blocked Local File WebGL Textures (file://)</h2>
+    <p id="error-desc">Chrome blocks WebGL from reading local images when opened directly via <code>file://</code>. Click a button below (or drag &amp; drop all the wallpaper JPGs here, including WALLPAPER_DARK.jpg if you have it) once—they will load immediately and be cached for future visits:</p>
+    <ul id="error-list"></ul>
+    <div class="btn-row" id="picker-row">
+      <button class="file-btn" id="btn-folder">Select Current Folder</button>
+      <button class="file-btn secondary" id="btn-files">Select the JPG Files</button>
+      <input type="file" id="input-folder" webkitdirectory directory multiple style="display:none">
+      <input type="file" id="input-files" accept="image/jpeg,image/png" multiple style="display:none">
+    </div>
+  </div>
+</div>
+
+<script>
+const CFG = {
+  files: {
+    base: 'WALLPAPER_BASECOLOR.jpg',
+    bg: 'WALLPAPER_BACKGROUND.jpg',
+    depth: 'WALLPAPER_DEPTH_MAP.jpg',
+    normal: 'WALLPAPER_NORMAL_MAP.jpg',
+    mask: 'WALLPAPER_MASK.jpg',
+    glitter: 'WALLPAPER_GLITTER.jpg',
+    rough: 'WALLPAPER_ROUGHNESS.jpg',
+    dark: 'WALLPAPER_DARK.jpg',
+    bgDark: 'WALLPAPER_BACKGROUND_DARK.jpg'
+  },
+  // Hidden dark-mode switch: hold ALT and click the top-right corner. Nothing is drawn on screen.
+  dark: {
+    zonePx: 90,
+    fadeOut: 0.22,
+    fadeIn: 0.42,
+    remember: true
+  },
+  parallax: {
+    strength: 0.0115,
+    gain: 3.8,
+    depthRef: -1,
+    smoothing: 0.065,
+    rangeX: 0.34,
+    rangeY: 0.32,
+    bodyRise: 0.0042,
+    breathAmp: 0.0014,
+    breathSpeed: 0.95
+  },
+  shadow: {
+    contactStrength: 0.42,
+    contactSpread: 0.012,
+    selfShadow: 0.36
+  },
+  rough: {
+    specMin: 14.0,
+    specMax: 240.0,
+    skinSheen: 0.14,
+    jewelSparkle: 1.15,
+    glitterInfluence: 0.65
+  },
+  lift: {
+    heightDecay: 0.974,
+    velocityDecay: 0.87,
+    displace: 0.016,
+    ridgeStrength: 0.48,
+    brighten: 0.24,
+    edgePileStrength: 0.36
+  },
+  smear: {
+    strength: 0.011,
+    grainScatter: 0.0011
+  },
+  radius: {
+    brush: 0.024,
+    clickMultiplier: 1.5,
+    cursorSparkle: 0.13
+  },
+  strength: {
+    brushHeight: 0.46,
+    hoverLift: 0.055,
+    clickHeight: 0.82,
+    velocityScale: 11.0,
+    normalLight: 0.56,
+    normalSpec: 0.44,
+    rimStrength: 0.22
+  },
+  sparkle: {
+    density: 290.0,
+    heroDensity: 54.0,
+    speed: 2.6,
+    baseIntensity: 0.42,
+    cursorBoost: 0.55,
+    liftBoost: 0.65,
+    speedBoost: 0.40
+  },
+  normalFlipY: false,
+  idle: {
+    delayMs: 3500,
+    speed: 0.42,
+    amplitudeX: 0.26,
+    amplitudeY: 0.18,
+    liftStrength: 0.26
+  }
+};
+
+(function () {
+  const canvas = document.getElementById('glcanvas');
+  const errorOverlay = document.getElementById('error-overlay');
+  const errorList = document.getElementById('error-list');
+  const errorTitle = document.getElementById('error-title');
+  const errorDesc = document.getElementById('error-desc');
+  const dropCard = document.getElementById('drop-card');
+  const inputFolder = document.getElementById('input-folder');
+  const inputFiles = document.getElementById('input-files');
+
+  const isOpt = key => key === 'dark' || key === 'bgDark';
+
+  function showError(msg, failedItems, isCors) {
+    errorOverlay.style.display = 'flex';
+    errorList.innerHTML = '';
+    if (!isCors && msg) {
+      errorTitle.textContent = 'Wallpaper Error';
+      errorDesc.textContent = msg;
+    }
+    if (failedItems && failedItems.length) {
+      failedItems.forEach(item => {
+        const li = document.createElement('li');
+        li.textContent = item;
+        errorList.appendChild(li);
+      });
+    }
+  }
+
+  function hideError() { errorOverlay.style.display = 'none'; }
+
+  const glOpts = {
+    alpha: false,
+    depth: false,
+    stencil: false,
+    antialias: false,
+    powerPreference: 'high-performance',
+    preserveDrawingBuffer: false
+  };
+  let isWebGL2 = false;
+  let gl = canvas.getContext('webgl2', glOpts);
+  if (gl) {
+    isWebGL2 = true;
+  } else {
+    gl = canvas.getContext('webgl', glOpts) || canvas.getContext('experimental-webgl', glOpts);
+  }
+
+  if (!gl) {
+    showError('WebGL is not supported on this system.', [], false);
+    return;
+  }
+
+  // Enable floating-point FBO support when available for zero-banding silky fluid waves
+  let simFloatType = null;
+  let simInternalFormat = gl.RGBA;
+  if (isWebGL2) {
+    if (gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float')) {
+      simFloatType = gl.HALF_FLOAT;
+      simInternalFormat = gl.RGBA16F;
+    }
+  } else {
+    const extHF = gl.getExtension('OES_texture_half_float');
+    const extHFL = gl.getExtension('OES_texture_half_float_linear');
+    if (extHF && extHFL) {
+      gl.getExtension('EXT_color_buffer_half_float');
+      simFloatType = extHF.HALF_FLOAT_OES;
+      simInternalFormat = gl.RGBA;
+    }
+  }
+  let useHalfFloat = false;
+
+  const VERT_SRC = `
+    attribute vec2 aPos;
+    varying vec2 vScreenUv;
+    void main() {
+      vScreenUv = aPos * 0.5 + 0.5;
+      gl_Position = vec4(aPos, 0.0, 1.0);
+    }
+  `;
+
+  const SIM_FRAG_SRC = `
+    precision highp float;
+    varying vec2 vScreenUv;
+
+    uniform sampler2D uPrevSim;
+    uniform vec2 uTexelSize;
+    uniform float uAspect;
+    uniform vec2 uPrevMouse;
+    uniform vec2 uCurrMouse;
+    uniform vec2 uMouseVel;
+    uniform float uBrushRadius;
+    uniform float uBrushStrength;
+    uniform float uClickPulse;
+    uniform float uHeightDecay;
+    uniform float uVelDecay;
+    uniform float uDtScale;
+    uniform float uHalfFloat;
+
+    const float ZERO = 128.0 / 255.0;
+
+    float decodeHeight(vec4 s) {
+      return uHalfFloat > 0.5 ? s.r : (s.r + s.a / 255.0);
+    }
+    vec2 decodeVel(vec4 s) {
+      return uHalfFloat > 0.5 ? s.gb : (s.gb - ZERO) * 2.0;
+    }
+
+    float distToSegmentSq(vec2 p, vec2 a, vec2 b, out float tOut) {
+      vec2 pa = (p - a) * vec2(uAspect, 1.0);
+      vec2 ba = (b - a) * vec2(uAspect, 1.0);
+      float baDot = dot(ba, ba);
+      float t = baDot > 1e-7 ? clamp(dot(pa, ba) / baDot, 0.0, 1.0) : 0.0;
+      tOut = t;
+      vec2 d = pa - ba * t;
+      return dot(d, d);
+    }
+
+    void main() {
+      vec4 c0 = texture2D(uPrevSim, vScreenUv);
+      vec2 v0 = decodeVel(c0);
+
+      // Gentle velocity advection so brushed glitter waves glide organically
+      vec2 advUv = clamp(vScreenUv - v0 * uTexelSize * 0.95 * uDtScale, uTexelSize, 1.0 - uTexelSize);
+      vec4 c  = texture2D(uPrevSim, advUv);
+      vec4 l  = texture2D(uPrevSim, advUv - vec2(uTexelSize.x, 0.0));
+      vec4 r  = texture2D(uPrevSim, advUv + vec2(uTexelSize.x, 0.0));
+      vec4 d  = texture2D(uPrevSim, advUv - vec2(0.0, uTexelSize.y));
+      vec4 u  = texture2D(uPrevSim, advUv + vec2(0.0, uTexelSize.y));
+      vec4 dl = texture2D(uPrevSim, advUv + vec2(-uTexelSize.x, -uTexelSize.y));
+      vec4 dr = texture2D(uPrevSim, advUv + vec2( uTexelSize.x, -uTexelSize.y));
+      vec4 ul = texture2D(uPrevSim, advUv + vec2(-uTexelSize.x,  uTexelSize.y));
+      vec4 ur = texture2D(uPrevSim, advUv + vec2( uTexelSize.x,  uTexelSize.y));
+
+      // Isotropic 9-tap circular kernel (eliminates square/diamond ripple artifacts)
+      float hCenter = decodeHeight(c);
+      float hCard = decodeHeight(l) + decodeHeight(r) + decodeHeight(d) + decodeHeight(u);
+      float hDiag = decodeHeight(dl) + decodeHeight(dr) + decodeHeight(ul) + decodeHeight(ur);
+      float hAvg = hCard * 0.16 + hDiag * 0.09;
+      float diffMix = clamp(0.18 * uDtScale, 0.02, 0.42);
+      float h = mix(hCenter, hAvg, diffMix) * uHeightDecay;
+      h = max(0.0, h - 0.00018 * uDtScale);
+
+      vec2 vCenter = decodeVel(c);
+      vec2 vCard = decodeVel(l) + decodeVel(r) + decodeVel(d) + decodeVel(u);
+      vec2 vDiag = decodeVel(dl) + decodeVel(dr) + decodeVel(ul) + decodeVel(ur);
+      vec2 vAvg = vCard * 0.16 + vDiag * 0.09;
+      vec2 vel = mix(vCenter, vAvg, clamp(0.22 * uDtScale, 0.02, 0.48)) * uVelDecay;
+      if (length(vel) < 0.0025) { vel = vec2(0.0); }
+
+      float segT = 0.0;
+      float d2 = distToSegmentSq(vScreenUv, uPrevMouse, uCurrMouse, segT);
+      float rad = uBrushRadius * (1.0 + uClickPulse * 0.42);
+      float gauss = exp(-d2 / (2.0 * rad * rad));
+
+      float stampH = gauss * (uBrushStrength + uClickPulse * 0.52);
+      h = clamp(max(h, h + stampH * (1.0 - h * 0.65)), 0.0, 1.0);
+
+      vec2 radialDir = (vScreenUv - mix(uPrevMouse, uCurrMouse, segT)) * vec2(uAspect, 1.0);
+      float rLen = length(radialDir);
+      vec2 radialPush = rLen > 1e-4 ? (radialDir / rLen) * (uClickPulse * 0.34 * gauss) : vec2(0.0);
+      vel = clamp(vel + uMouseVel * gauss + radialPush, vec2(-1.0), vec2(1.0));
+
+      if (uHalfFloat > 0.5) {
+        gl_FragColor = vec4(h, vel.x, vel.y, 1.0);
+      } else {
+        float hScaled = clamp(h, 0.0, 1.0) * 255.0;
+        float hInt = floor(hScaled);
+        float hFrac = hScaled - hInt;
+        vec2 encVel = clamp(vel * 0.5 + ZERO, 0.0, 1.0);
+        gl_FragColor = vec4(hInt / 255.0, encVel.x, encVel.y, hFrac);
+      }
+    }
+  `;
+
+  const MAIN_FRAG_SRC = `
+    precision highp float;
+    varying vec2 vScreenUv;
+
+    uniform sampler2D uBase;
+    uniform sampler2D uBg;
+    uniform sampler2D uDepth;
+    uniform sampler2D uNormal;
+    uniform sampler2D uMask;
+    uniform sampler2D uGlitter;
+    uniform sampler2D uSim;
+    uniform sampler2D uRough;
+
+    uniform vec2 uCoverScale;
+    uniform vec2 uSimTexel;
+    uniform vec2 uImgTexel;
+    uniform float uAspect;
+    uniform float uTime;
+    uniform float uHalfFloat;
+    uniform float uIsDark;
+
+    uniform vec2 uCursor;
+    uniform vec2 uParallaxOffset;
+    uniform float uParGain;
+    uniform float uDepthRef;
+    uniform float uCursorSpeed;
+    uniform float uLightActive;
+
+    uniform float uBodyRise;
+    uniform float uLiftDisplace;
+    uniform float uRidgeStrength;
+    uniform float uLiftBrighten;
+    uniform float uEdgePileStrength;
+
+    uniform float uSmearStrength;
+    uniform float uGrainScatter;
+
+    uniform float uSparkleRadius;
+    uniform float uSparkleDensity;
+    uniform float uHeroDensity;
+    uniform float uSparkleSpeed;
+    uniform float uSparkleBase;
+    uniform float uSparkleCursorBoost;
+    uniform float uSparkleLiftBoost;
+    uniform float uSparkleSpeedBoost;
+
+    uniform float uNormalLightStrength;
+    uniform float uNormalSpecStrength;
+    uniform float uRimStrength;
+    uniform float uNormalFlipY;
+
+    uniform float uContactShadow;
+    uniform float uContactSpread;
+    uniform float uSelfShadow;
+    uniform vec3 uPlateTint;
+
+    uniform float uSpecMin;
+    uniform float uSpecMax;
+    uniform float uSkinSheen;
+    uniform float uJewelSparkle;
+    uniform float uGlitterRough;
+
+    uniform float uFade;
+
+    const float ZERO = 128.0 / 255.0;
+
+    float decodeHeight(vec4 s) {
+      return uHalfFloat > 0.5 ? s.r : (s.r + s.a / 255.0);
+    }
+    vec2 decodeVel(vec4 s) {
+      return uHalfFloat > 0.5 ? s.gb : (s.gb - ZERO) * 2.0;
+    }
+
+    float hash21(vec2 p) {
+      p = fract(p * vec2(127.1, 311.7));
+      p += dot(p, p + 34.53);
+      return fract(p.x * p.y);
+    }
+
+    vec2 hash22(vec2 p) {
+      float n = hash21(p);
+      return vec2(n, hash21(p + n + 19.19));
+    }
+
+    float lum(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+
+    float sampleRelHeight(vec2 p) {
+      return max(0.0, texture2D(uDepth, p).r - uDepthRef);
+    }
+
+    // Sample full-resolution 2752x1536 glitter outside her original footprint,
+    // seamlessly transitioning to the ghost-free clean plate inside her original footprint
+    vec3 sampleCleanGlitter(vec2 p) {
+      float om = texture2D(uMask, p).r;
+      vec3 bgCol = texture2D(uBg, p).rgb * uPlateTint;
+      if (om < 0.008) {
+        return texture2D(uBase, p).rgb;
+      }
+      if (om > 0.35) {
+        return bgCol;
+      }
+      vec3 baseCol = texture2D(uBase, p).rgb;
+      return mix(baseCol, bgCol, smoothstep(0.008, 0.35, om));
+    }
+
+    // Aspect-corrected jittered Voronoi pinpoint micro-crystal sparkle (perfectly round, zero grid blocks!)
+    vec3 evalMicroCrystals(vec2 uv, float density, float crystalMask, float angleDrive, float boost, float darkMode) {
+      vec2 p = uv * vec2(uAspect, 1.0) * density;
+      vec2 cell = floor(p);
+      vec2 f = fract(p);
+
+      vec2 rnd = hash22(cell);
+      vec2 center = 0.22 + 0.56 * rnd;
+      vec2 d = f - center;
+      float r2 = dot(d, d);
+
+      // Sharp optical Airy-disk pinpoint radius
+      float rad = mix(0.09, 0.19, hash21(cell + 13.7));
+      float dotShape = exp(-r2 / (rad * rad));
+
+      float phase = hash21(cell + 7.13) * 6.2831853;
+      float freq = 0.65 + 0.85 * hash21(cell + 31.7);
+      float wave = 0.5 + 0.5 * sin(uTime * uSparkleSpeed * freq + phase + angleDrive);
+      float twinkle = pow(wave, 11.0);
+
+      // Subtle prismatic dispersion tint per crystal facet
+      float hue = hash21(cell + 57.3);
+      vec3 bluePalette = mix(vec3(0.55, 0.88, 1.0), vec3(1.0, 0.96, 0.92), smoothstep(0.35, 0.85, hue));
+      vec3 darkPalette = mix(vec3(0.76, 0.90, 1.0), vec3(1.0, 0.90, 0.78), smoothstep(0.25, 0.82, hue));
+      vec3 tint = mix(bluePalette, darkPalette, darkMode);
+
+      return tint * dotShape * twinkle * crystalMask * boost;
+    }
+
+    // Delicate 4-point optical starbursts on peak hero crystals / stars
+    vec3 evalHeroStarbursts(vec2 uv, float density, float peakMask, float angleDrive, float boost, float darkMode) {
+      vec2 p = uv * vec2(uAspect, 1.0) * density;
+      vec2 cell = floor(p);
+      vec2 f = fract(p);
+
+      vec2 rnd = hash22(cell + 41.2);
+      vec2 center = 0.28 + 0.44 * rnd;
+      vec2 d = f - center;
+
+      // Rotate each starburst slightly so spikes feel natural and organic
+      float rot = hash21(cell + 93.1) * 1.570796;
+      float cs = cos(rot), sn = sin(rot);
+      vec2 dr = vec2(cs * d.x - sn * d.y, sn * d.x + cs * d.y);
+
+      float core = exp(-dot(dr, dr) * 95.0);
+      float spikeH = exp(-abs(dr.y) * 44.0) * exp(-abs(dr.x) * 6.5);
+      float spikeV = exp(-abs(dr.x) * 44.0) * exp(-abs(dr.y) * 6.5);
+      float star = core + 0.48 * (spikeH + spikeV);
+
+      float phase = hash21(cell + 17.9) * 6.2831853;
+      float freq = 0.55 + 0.75 * hash21(cell + 61.4);
+      float wave = 0.5 + 0.5 * sin(uTime * (uSparkleSpeed * 0.85) * freq + phase + angleDrive * 0.8);
+      float flash = pow(wave, 16.0);
+
+      float hue = hash21(cell + 29.5);
+      vec3 tint = mix(
+        mix(vec3(0.68, 0.92, 1.0), vec3(1.0, 0.97, 0.94), hue),
+        mix(vec3(0.84, 0.92, 1.0), vec3(1.0, 0.88, 0.76), hue),
+        darkMode
+      );
+      return tint * star * flash * peakMask * boost;
+    }
+
+    // Soft highlight rolloff so bright diamond flashes glow richly without harsh clipping
+    vec3 softHighlightRolloff(vec3 c) {
+      vec3 excess = max(c - vec3(0.88), vec3(0.0));
+      return min(c, vec3(0.88)) + excess / (1.0 + excess * 1.45);
+    }
+
+    void main() {
+      vec2 uv = (vScreenUv - 0.5) * uCoverScale + 0.5;
+
+      // ---- 1. Sample silky fluid simulation with 2-texel Sobel gradient ----
+      vec4 simC = texture2D(uSim, vScreenUv);
+      float liftH = decodeHeight(simC);
+      vec2 vel = decodeVel(simC);
+      float velMag = length(vel);
+
+      vec2 st = uSimTexel * 1.35;
+      float hL  = decodeHeight(texture2D(uSim, vScreenUv - vec2(st.x, 0.0)));
+      float hR  = decodeHeight(texture2D(uSim, vScreenUv + vec2(st.x, 0.0)));
+      float hD  = decodeHeight(texture2D(uSim, vScreenUv - vec2(0.0, st.y)));
+      float hU  = decodeHeight(texture2D(uSim, vScreenUv + vec2(0.0, st.y)));
+      float hDL = decodeHeight(texture2D(uSim, vScreenUv + vec2(-st.x, -st.y)));
+      float hDR = decodeHeight(texture2D(uSim, vScreenUv + vec2( st.x, -st.y)));
+      float hUL = decodeHeight(texture2D(uSim, vScreenUv + vec2(-st.x,  st.y)));
+      float hUR = decodeHeight(texture2D(uSim, vScreenUv + vec2( st.x,  st.y)));
+      vec2 grad = vec2(
+        (hR - hL) * 0.5 + (hUR - hUL + hDR - hDL) * 0.25,
+        (hU - hD) * 0.5 + (hUR - hDR + hUL - hDL) * 0.25
+      );
+
+      // ---- 2. Layer 2: 24-Step Monotonic Shell-POM 3D Raymarch for Foreground Subject ----
+      // Mathematically guaranteed never to oscillate or tear across steep silhouette cliffs!
+      vec2 par = uParallaxOffset * uCoverScale * uParGain;
+      const int STEPS = 24;
+      float hMax = max(0.06, 1.0 - uDepthRef);
+      float stepH = hMax / float(STEPS);
+
+      vec2 uvHit = uv;
+      float hitH = 0.0;
+      float chrA = 0.0;
+      bool hit = false;
+
+      // Quick bounding box cull: woman lives inside x in [0.34..0.66], y in [0.04..0.96]
+      vec2 padPar = abs(par) * hMax + vec2(0.03);
+      if (uv.x > 0.34 - padPar.x && uv.x < 0.66 + padPar.x && uv.y > 0.04 - padPar.y && uv.y < 0.96 + padPar.y) {
+        float prevRayH = hMax;
+        float prevSurfH = sampleRelHeight(clamp(uv - par * hMax, 0.001, 0.999));
+
+        if (prevSurfH >= prevRayH) {
+          uvHit = clamp(uv - par * hMax, 0.001, 0.999);
+          hitH = prevSurfH;
+          chrA = smoothstep(0.04, 0.94, texture2D(uMask, uvHit).r);
+          hit = true;
+        } else {
+          for (int i = 1; i <= STEPS; i++) {
+            if (!hit) {
+              float rayH = hMax - stepH * float(i);
+              vec2 p = clamp(uv - par * rayH, 0.001, 0.999);
+              float surfH = sampleRelHeight(p);
+              if (surfH >= rayH) {
+                float overshoot = surfH - rayH;
+                // Shell thickness check: reject disoccluded vertical cliff backsides cleanly!
+                if (overshoot < 0.055) {
+                  float dPrev = max(0.0, prevRayH - prevSurfH);
+                  float frac = dPrev / max(1e-5, dPrev + overshoot);
+                  float exactH = mix(prevRayH, rayH, clamp(frac, 0.0, 1.0));
+                  uvHit = clamp(uv - par * exactH, 0.001, 0.999);
+                  hitH = exactH;
+                  float cliffW = smoothstep(0.055, 0.025, overshoot);
+                  chrA = smoothstep(0.04, 0.94, texture2D(uMask, uvHit).r) * cliffW;
+                  hit = true;
+                }
+              }
+              prevRayH = rayH;
+              prevSurfH = surfH;
+            }
+          }
+        }
+
+        // Capture flat outer hair wisps resting directly on the glitter bed (height ~ 0)
+        if (!hit) {
+          float origH = sampleRelHeight(uv);
+          float flatW = 1.0 - smoothstep(0.006, 0.028, origH);
+          float flatM = smoothstep(0.06, 0.92, texture2D(uMask, uv).r) * flatW;
+          if (flatM > 0.01) {
+            uvHit = uv;
+            hitH = origH;
+            chrA = flatM;
+          }
+        }
+      }
+
+      // Gentle buoyant lift when a wave rolls under her elevated body
+      vec2 uvB = clamp(uvHit + vec2(grad.x * 0.22, -liftH) * uBodyRise * clamp(hitH * 2.8, 0.0, 1.0) * uCoverScale, 0.001, 0.999);
+      float dB = uDepthRef + hitH;
+
+      // ---- 3. Layer 1: High-Resolution Glitter Bed (with clean wave displacement & non-bleeding smear) ----
+      float glitterZone = 1.0 - chrA;
+      vec2 grainCell = floor(uv * vec2(uAspect, 1.0) * 380.0);
+      vec2 grainRand = hash22(grainCell) - 0.5;
+      float disturb = clamp(liftH + velMag * 0.85, 0.0, 1.0) * glitterZone;
+      vec2 scatterOffset = grainRand * uGrainScatter * disturb;
+
+      vec2 glitterUv = clamp(uv - grad * uLiftDisplace * glitterZone * uCoverScale + scatterOffset, 0.001, 0.999);
+      vec2 smearDir = vel * uSmearStrength * glitterZone * uCoverScale;
+
+      vec3 bgColor;
+      float glintMapVal;
+      if (glitterZone > 0.005) {
+        if (length(smearDir) > 0.00025) {
+          vec3 bgAcc = vec3(0.0);
+          float glAcc = 0.0;
+          float wSum = 0.0;
+          for (int i = 0; i < 6; i++) {
+            float t = (float(i) / 5.0) - 0.5;
+            float w = 1.0 - abs(t) * 1.1;
+            vec2 tapUv = clamp(glitterUv + smearDir * t, 0.001, 0.999);
+            // Sample clean glitter bed (never bleeds red hair or skin color into the glitter!)
+            bgAcc += sampleCleanGlitter(tapUv) * w;
+            glAcc += texture2D(uGlitter, tapUv).r * w;
+            wSum += w;
+          }
+          bgColor = bgAcc / wSum;
+          glintMapVal = glAcc / wSum;
+        } else {
+          bgColor = sampleCleanGlitter(glitterUv);
+          glintMapVal = texture2D(uGlitter, glitterUv).r;
+        }
+
+        // ---- 3D Contact / Ambient-Occlusion Shadow Cast by Shifted Subject Onto Glitter Bed ----
+        vec2 cursorDeltaBg = (uCursor - vScreenUv) * vec2(uAspect, 1.0);
+        vec2 lightShift = clamp(cursorDeltaBg, vec2(-0.45), vec2(0.45)) / vec2(uAspect, 1.0) * uCoverScale;
+        // Project shifted body shadow gently away from the cursor light onto the glitter bed
+        vec2 shBaseUv = clamp(uv - par * 0.11 - lightShift * 0.014, 0.001, 0.999);
+        vec2 sr = vec2(uContactSpread) * uCoverScale;
+        float shMask = texture2D(uMask, shBaseUv).r * 0.28;
+        shMask += texture2D(uMask, clamp(shBaseUv + vec2( sr.x,  0.0), 0.0, 1.0)).r * 0.11;
+        shMask += texture2D(uMask, clamp(shBaseUv + vec2(-sr.x,  0.0), 0.0, 1.0)).r * 0.11;
+        shMask += texture2D(uMask, clamp(shBaseUv + vec2( 0.0,  sr.y), 0.0, 1.0)).r * 0.11;
+        shMask += texture2D(uMask, clamp(shBaseUv + vec2( 0.0, -sr.y), 0.0, 1.0)).r * 0.11;
+        shMask += texture2D(uMask, clamp(shBaseUv + vec2( sr.x,  sr.y) * 0.707, 0.0, 1.0)).r * 0.07;
+        shMask += texture2D(uMask, clamp(shBaseUv + vec2(-sr.x,  sr.y) * 0.707, 0.0, 1.0)).r * 0.07;
+        shMask += texture2D(uMask, clamp(shBaseUv + vec2( sr.x, -sr.y) * 0.707, 0.0, 1.0)).r * 0.07;
+        shMask += texture2D(uMask, clamp(shBaseUv + vec2(-sr.x, -sr.y) * 0.707, 0.0, 1.0)).r * 0.07;
+        float aoShadow = 1.0 - smoothstep(0.05, 0.90, shMask) * uContactShadow;
+        bgColor *= mix(vec3(0.86, 0.92, 1.0), vec3(1.0), aoShadow) * aoShadow;
+
+        // ---- Glitter Fluid Swell Lighting & Optical Pinpoint Sparkles ----
+        float lumCenter = lum(bgColor);
+        vec2 hpStep = uImgTexel * 2.2;
+        float lumNeighbors = 0.25 * (
+          lum(sampleCleanGlitter(clamp(glitterUv + vec2(hpStep.x, 0.0), 0.0, 1.0))) +
+          lum(sampleCleanGlitter(clamp(glitterUv - vec2(hpStep.x, 0.0), 0.0, 1.0))) +
+          lum(sampleCleanGlitter(clamp(glitterUv + vec2(0.0, hpStep.y), 0.0, 1.0))) +
+          lum(sampleCleanGlitter(clamp(glitterUv - vec2(0.0, hpStep.y), 0.0, 1.0)))
+        );
+        float highPassGlint = smoothstep(0.012, 0.14, max(0.0, lumCenter - lumNeighbors * 0.92));
+        // Lock sparkles to real visible crystals/stars so deep OLED black stays velvety & noise-free!
+        float visibleCrystal = smoothstep(0.04, 0.24, lumCenter);
+        float crystalDensity = max(glintMapVal * 1.8, highPassGlint * visibleCrystal);
+        float heroPeak = max(glintMapVal * 1.4, smoothstep(0.14, 0.42, max(0.0, lumCenter - lumNeighbors * 0.85)) * visibleCrystal);
+
+        float cursorDist2 = dot(cursorDeltaBg, cursorDeltaBg);
+        vec3 ridgeNormal = normalize(vec3(-grad * 13.0, 1.0));
+        vec3 swellLightDir = normalize(vec3(cursorDeltaBg + vec2(-0.14, 0.22), 0.58));
+        float ridgeDiff = dot(ridgeNormal, swellLightDir) - swellLightDir.z;
+        float slopeMag = clamp(length(grad) * 6.0, 0.0, 1.0);
+
+        float nearCursor = exp(-cursorDist2 / (2.0 * uSparkleRadius * uSparkleRadius));
+        float sparkleBoost = uSparkleBase
+                           + nearCursor * uSparkleCursorBoost * (0.45 + 0.55 * uLightActive)
+                           + liftH * uSparkleLiftBoost
+                           + (uCursorSpeed + velMag) * uSparkleSpeedBoost;
+
+        float angleDrive = liftH * 6.5 + (grad.x - grad.y) * 8.0 + velMag * 3.5 + dot(cursorDeltaBg, vec2(1.4, -1.1));
+        float roughG = texture2D(uRough, glitterUv).r;
+        float glitGloss = mix(1.0, 0.72 + 0.85 * smoothstep(0.0, 0.25, 1.0 - roughG), uGlitterRough);
+
+        // Two-layer optical sparkles (fine pinpoint micro-crystals + delicate 4-point hero starbursts)
+        vec3 microSpark = evalMicroCrystals(glitterUv, uSparkleDensity, crystalDensity * glitGloss, angleDrive, sparkleBoost * 1.15, uIsDark);
+        vec3 microSpark2 = evalMicroCrystals(glitterUv + vec2(0.37, 0.19), uSparkleDensity * 0.62, crystalDensity * glitGloss, -angleDrive * 0.75, sparkleBoost * 0.85, uIsDark);
+        vec3 heroSpark = evalHeroStarbursts(glitterUv, uHeroDensity, heroPeak, angleDrive, sparkleBoost * 1.15, uIsDark);
+
+        // Wave ridge sheen respects local brightness in dark mode so empty black space doesn't wash out gray
+        float ridgeVis = mix(1.0, 0.18 + 0.82 * smoothstep(0.02, 0.22, lumCenter), uIsDark);
+        vec3 ridgeTint = mix(vec3(0.42, 0.76, 1.0), vec3(0.68, 0.78, 0.96), uIsDark);
+        bgColor += bgColor * (liftH * uLiftBrighten)
+                 + ridgeTint * (ridgeDiff * uRidgeStrength + slopeMag * 0.16) * ridgeVis
+                 + microSpark + microSpark2 + heroSpark;
+      } else {
+        bgColor = vec3(0.0);
+      }
+
+      // ---- 4. Layer 2: Full-Resolution 2752x1536 Subject with 3D Normal Lighting, Soft Self-Shadows & Diamond Jewelry Fire ----
+      vec3 fgColor = vec3(0.0);
+      if (chrA > 0.005) {
+        fgColor = texture2D(uBase, uvB).rgb;
+        float roughB = texture2D(uRough, uvB).r;
+        float jewelMask = smoothstep(0.64, 0.92, 1.0 - roughB);
+        float skinMask = smoothstep(0.18, 0.34, roughB) * (1.0 - smoothstep(0.45, 0.72, roughB));
+
+        // Base 3D body normal
+        vec3 nS = texture2D(uNormal, uvB).rgb * 2.0 - 1.0;
+        nS.y *= (uNormalFlipY > 0.5 ? -1.0 : 1.0);
+        nS.xy *= 1.35;
+
+        // Derive full-resolution crystalline micro-facet normals on her diamond jewelry!
+        if (jewelMask > 0.02) {
+          float jlL = lum(texture2D(uBase, uvB - vec2(uImgTexel.x, 0.0)).rgb);
+          float jlR = lum(texture2D(uBase, uvB + vec2(uImgTexel.x, 0.0)).rgb);
+          float jlD = lum(texture2D(uBase, uvB - vec2(0.0, uImgTexel.y)).rgb);
+          float jlU = lum(texture2D(uBase, uvB + vec2(0.0, uImgTexel.y)).rgb);
+          vec2 jGrad = vec2(jlL - jlR, jlD - jlU) * 4.2;
+          nS.xy += jGrad * jewelMask;
+        }
+        vec3 N = normalize(nS);
+
+        vec2 cursorDelta = (uCursor - vScreenUv) * vec2(uAspect, 1.0);
+        float cursorDist2 = dot(cursorDelta, cursorDelta);
+        vec3 L = normalize(vec3(cursorDelta, 0.36));
+        float att = 1.0 / (1.0 + cursorDist2 * 12.0);
+
+        // Diffuse lighting with warm subsurface wrap on skin
+        float NdotL = dot(N, L);
+        float delta = (NdotL - L.z) * att;
+        float wrap = clamp((NdotL + 0.35) / 1.35, 0.0, 1.0) - clamp((L.z + 0.35) / 1.35, 0.0, 1.0);
+
+        // Fixed 3D heightfield soft self-shadowing: horizontal ray scales smoothly with distance to cursor
+        // (zero 180-degree shadow jump when cursor passes directly over her!)
+        float h0 = dB;
+        float distLight = sqrt(cursorDist2);
+        vec2 shadowSpan = clamp(cursorDelta, vec2(-0.55), vec2(0.55)) / vec2(uAspect, 1.0) * uCoverScale * 0.068;
+        float sh = 1.0;
+        if (distLight > 0.015) {
+          for (int i = 1; i <= 8; i++) {
+            float t = float(i) / 8.0;
+            vec2 p = clamp(uvB + shadowSpan * t, 0.001, 0.999);
+            float hh = texture2D(uDepth, p).r;
+            float rayZ = h0 + 0.025 + 0.28 * t;
+            sh = min(sh, 1.0 - smoothstep(0.0, 0.085, hh - rayZ));
+          }
+        }
+
+        // Always-alive lush lighting presence (gently intensifies with cursor proximity & motion)
+        float env = mix(0.58, 1.0, uLightActive);
+        fgColor *= 1.0 + clamp(delta * uNormalLightStrength * 1.45, -0.30, 0.34) * env;
+        // Subtle warm subsurface skin radiance in lit contour transitions
+        fgColor += vec3(0.075, 0.032, 0.022) * max(0.0, wrap) * skinMask * att * env;
+        fgColor *= mix(1.0, mix(1.0, sh, uSelfShadow), env);
+
+        // Physically motivated specular (skin sheen vs razor-sharp diamond facets)
+        vec3 Hh = normalize(L + vec3(0.0, 0.0, 1.0));
+        float specPow = mix(uSpecMax, uSpecMin, clamp(roughB, 0.0, 1.0));
+        float spec = max(pow(max(dot(N, Hh), 0.0), specPow) - pow(Hh.z, specPow) * 0.72, 0.0);
+        float shiny = max(smoothstep(0.62, 0.90, lum(fgColor)) * 0.35, jewelMask);
+        float specMask = mix(uSkinSheen, 1.0, shiny);
+        vec3 specTint = mix(vec3(0.76, 0.91, 1.0), vec3(1.0, 0.95, 0.89), uIsDark * 0.65);
+        fgColor += specTint * spec * specMask * att * env * uNormalSpecStrength;
+
+        // Diamond Jewelry Fire: individual stone glints on choker, bikini, bracelets, garter, anklets!
+        if (jewelMask > 0.05) {
+          float jLum = lum(fgColor);
+          float stonePeak = smoothstep(0.22, 0.68, jLum) * jewelMask;
+          float jAngle = dot(cursorDelta, vec2(2.6, -2.2)) + uTime * 0.35;
+          vec3 jFire = evalMicroCrystals(uvB, 340.0, stonePeak, jAngle, (0.55 + 0.95 * att * env) * uJewelSparkle, uIsDark);
+          vec3 jStar = evalHeroStarbursts(uvB, 92.0, smoothstep(0.55, 0.88, jLum) * jewelMask, jAngle * 1.2, (0.45 + 0.85 * att * env) * uJewelSparkle, uIsDark);
+          fgColor += jFire + jStar;
+        }
+
+        // Delicate grazing Fresnel rim glow matching each palette
+        float fresnel = pow(1.0 - clamp(N.z, 0.0, 1.0), 2.6);
+        vec3 rimColor = mix(vec3(0.32, 0.72, 1.0), vec3(0.92, 0.84, 0.76), uIsDark);
+        fgColor += rimColor * fresnel * uRimStrength * (0.45 + 0.55 * att * env) * (0.55 + 0.45 * jewelMask);
+
+        // Subtle interactive wave bounce on her body
+        fgColor += fgColor * (liftH * 0.055);
+      }
+
+      // ---- 5. Composite Foreground Subject Cleanly Over Glitter Bed + Edge Glitter Pile ----
+      vec3 comp = mix(bgColor, fgColor, chrA);
+
+      // Subtle sparkling glitter accumulation along her silhouette edge when waves brush past her
+      float edgeBand = 4.0 * chrA * (1.0 - chrA);
+      float slopeMagEdge = clamp(length(grad) * 6.0, 0.0, 1.0);
+      float rimPile = edgeBand * clamp(liftH * 1.35 + slopeMagEdge * 0.5, 0.0, 1.0) * uEdgePileStrength;
+      vec3 edgeGlow = mix(vec3(0.48, 0.82, 1.0), vec3(0.88, 0.86, 0.96), uIsDark);
+      comp += edgeGlow * 0.34 * rimPile;
+
+      // Subtle cinema-grade highlight rolloff & gentle vignette polish
+      vec2 vigUv = vScreenUv - 0.5;
+      float vig = 1.0 - dot(vigUv, vigUv) * mix(0.14, 0.22, uIsDark);
+      comp = softHighlightRolloff(max(comp * vig, vec3(0.0)));
+
+      gl_FragColor = vec4(clamp(comp, 0.0, 1.0) * uFade, 1.0);
+    }
+  `;
+
+  function compileShader(type, src) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      const log = gl.getShaderInfoLog(sh);
+      gl.deleteShader(sh);
+      throw new Error(log);
+    }
+    return sh;
+  }
+
+  function createProgram(vsSrc, fsSrc) {
+    const p = gl.createProgram();
+    const vs = compileShader(gl.VERTEX_SHADER, vsSrc);
+    const fs = compileShader(gl.FRAGMENT_SHADER, fsSrc);
+    gl.attachShader(p, vs);
+    gl.attachShader(p, fs);
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(p));
+    }
+    return p;
+  }
+
+  let simProg, mainProg;
+  try {
+    simProg = createProgram(VERT_SRC, SIM_FRAG_SRC);
+    mainProg = createProgram(VERT_SRC, MAIN_FRAG_SRC);
+  } catch (err) {
+    showError('Shader compilation error: ' + err.message, [], false);
+    return;
+  }
+
+  const quadBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
+
+  function getUniforms(prog, names) {
+    const out = {};
+    names.forEach(n => { out[n] = gl.getUniformLocation(prog, n); });
+    return out;
+  }
+
+  const simUni = getUniforms(simProg, [
+    'uPrevSim', 'uTexelSize', 'uAspect',
+    'uPrevMouse', 'uCurrMouse', 'uMouseVel',
+    'uBrushRadius', 'uBrushStrength', 'uClickPulse',
+    'uHeightDecay', 'uVelDecay', 'uDtScale', 'uHalfFloat'
+  ]);
+
+  const mainUni = getUniforms(mainProg, [
+    'uBase', 'uBg', 'uDepth', 'uNormal', 'uMask', 'uGlitter', 'uSim', 'uRough',
+    'uCoverScale', 'uSimTexel', 'uImgTexel', 'uAspect', 'uTime', 'uHalfFloat', 'uIsDark',
+    'uCursor', 'uParallaxOffset', 'uParGain', 'uDepthRef', 'uCursorSpeed', 'uLightActive',
+    'uBodyRise', 'uLiftDisplace', 'uRidgeStrength', 'uLiftBrighten', 'uEdgePileStrength',
+    'uSmearStrength', 'uGrainScatter',
+    'uSparkleRadius', 'uSparkleDensity', 'uHeroDensity', 'uSparkleSpeed',
+    'uSparkleBase', 'uSparkleCursorBoost', 'uSparkleLiftBoost', 'uSparkleSpeedBoost',
+    'uNormalLightStrength', 'uNormalSpecStrength', 'uRimStrength', 'uNormalFlipY',
+    'uContactShadow', 'uContactSpread', 'uSelfShadow', 'uPlateTint',
+    'uSpecMin', 'uSpecMax', 'uSkinSheen', 'uJewelSparkle', 'uGlitterRough', 'uFade'
+  ]);
+
+  let simWidth = 0;
+  let simHeight = 0;
+  const simTargets = [null, null];
+  let simIdx = 0;
+
+  function createSimTarget(w, h) {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    const fbo = gl.createFramebuffer();
+    let hfOk = false;
+
+    if (simFloatType !== null) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, simInternalFormat, w, h, 0, gl.RGBA, simFloatType, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE) {
+        gl.viewport(0, 0, w, h);
+        gl.clearColor(0.0, 0.0, 0.0, 1.0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        hfOk = true;
+      }
+    }
+
+    if (!hfOk) {
+      const data = new Uint8Array(w * h * 4);
+      for (let i = 0; i < w * h * 4; i += 4) {
+        data[i] = 0; data[i + 1] = 128; data[i + 2] = 128; data[i + 3] = 0;
+      }
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    }
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    useHalfFloat = hfOk;
+    return { tex, fbo, w, h };
+  }
+
+  function destroySimTarget(t) {
+    if (!t) return;
+    gl.deleteFramebuffer(t.fbo);
+    gl.deleteTexture(t.tex);
+  }
+
+  let imgWidth = 2752;
+  let imgHeight = 1536;
+  let depthRef = 145 / 255;
+  let avgBase = null;
+  let avgDark = null;
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 3.0);
+    const w = Math.max(2, Math.floor(window.innerWidth * dpr));
+    const h = Math.max(2, Math.floor(window.innerHeight * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    const sw = Math.max(64, Math.min(1024, w >> 1));
+    const sh = Math.max(64, Math.min(1024, h >> 1));
+    if (sw !== simWidth || sh !== simHeight) {
+      simWidth = sw;
+      simHeight = sh;
+      destroySimTarget(simTargets[0]);
+      destroySimTarget(simTargets[1]);
+      simTargets[0] = createSimTarget(sw, sh);
+      simTargets[1] = createSimTarget(sw, sh);
+    }
+  }
+
+  window.addEventListener('resize', resize);
+  resize();
+
+  const textures = {};
+  const fileEntries = Object.entries(CFG.files);
+  let ready = false;
+
+  function estimateDepthRef(img) {
+    try {
+      const W = 64, H = 36;
+      const c = document.createElement('canvas');
+      c.width = W; c.height = H;
+      const ctx = c.getContext('2d');
+      ctx.drawImage(img, 0, 0, W, H);
+      const d = ctx.getImageData(0, 0, W, H).data;
+      let s = 0, n = 0;
+      for (let j = 0; j < H; j++) {
+        for (let i = 0; i < W; i++) {
+          if (i < 8 || i >= W - 8) { s += d[(j * W + i) * 4]; n++; }
+        }
+      }
+      return n ? s / n / 255 : 145 / 255;
+    } catch (e) {
+      return 145 / 255;
+    }
+  }
+
+  function edgeAvg(img) {
+    try {
+      const W = 64, H = 36;
+      const c = document.createElement('canvas');
+      c.width = W; c.height = H;
+      const ctx = c.getContext('2d');
+      ctx.drawImage(img, 0, 0, W, H);
+      const d = ctx.getImageData(0, 0, W, H).data;
+      const s = [0, 0, 0];
+      let n = 0;
+      for (let j = 0; j < H; j++) {
+        for (let i = 0; i < W; i++) {
+          if (i < 8 || i >= W - 8) {
+            const k = (j * W + i) * 4;
+            s[0] += d[k]; s[1] += d[k + 1]; s[2] += d[k + 2];
+            n++;
+          }
+        }
+      }
+      return n ? [s[0] / n / 255, s[1] / n / 255, s[2] / n / 255] : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function createImageTexture(img, key) {
+    if (key === 'depth') {
+      depthRef = CFG.parallax.depthRef >= 0 ? CFG.parallax.depthRef : estimateDepthRef(img);
+    }
+    if (key === 'base') avgBase = edgeAvg(img);
+    if (key === 'dark') avgDark = edgeAvg(img);
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    return tex;
+  }
+
+  function openCacheDB() {
+    return new Promise((resolve) => {
+      if (!window.indexedDB) return resolve(null);
+      const req = indexedDB.open('GlitterWallpaperCache_v2', 1);
+      req.onupgradeneeded = () => { req.result.createObjectStore('files'); };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    });
+  }
+
+  async function saveBlobToCache(filename, blob) {
+    const db = await openCacheDB();
+    if (!db) return;
+    const tx = db.transaction('files', 'readwrite');
+    tx.objectStore('files').put(blob, filename.toUpperCase());
+  }
+
+  async function loadBlobsFromCache() {
+    const db = await openCacheDB();
+    if (!db) return null;
+    const out = {};
+    for (const [key, filename] of fileEntries) {
+      const blob = await new Promise(res => {
+        const tx = db.transaction('files', 'readonly');
+        const req = tx.objectStore('files').get(filename.toUpperCase());
+        req.onsuccess = () => res(req.result || null);
+        req.onerror = () => res(null);
+      });
+      if (!blob) {
+        if (isOpt(key)) continue;
+        return null;
+      }
+      out[key] = blob;
+    }
+    return out;
+  }
+
+  function loadFromBlobMap(blobMap) {
+    return new Promise((resolve, reject) => {
+      let count = 0;
+      const entries = fileEntries.filter(([key]) => blobMap[key]);
+      entries.forEach(([key]) => {
+        const blob = blobMap[key];
+        const url = URL.createObjectURL(blob);
+        const img = new Image();
+        img.onload = () => {
+          if (key === 'base' && img.naturalWidth > 0 && img.naturalHeight > 0) {
+            imgWidth = img.naturalWidth;
+            imgHeight = img.naturalHeight;
+          }
+          try {
+            if (textures[key]) gl.deleteTexture(textures[key]);
+            textures[key] = createImageTexture(img, key);
+            URL.revokeObjectURL(url);
+            count++;
+            if (count === entries.length) {
+              ready = true;
+              hideError();
+              resolve();
+            }
+          } catch (err) {
+            URL.revokeObjectURL(url);
+            reject(err);
+          }
+        };
+        img.onerror = () => {
+          URL.revokeObjectURL(url);
+          reject(new Error('Failed decoding blob'));
+        };
+        img.src = url;
+      });
+    });
+  }
+
+  async function handleUserFiles(fileList) {
+    const byName = {};
+    for (let i = 0; i < fileList.length; i++) {
+      const f = fileList[i];
+      byName[f.name.toUpperCase()] = f;
+    }
+    const missing = [];
+    const blobMap = {};
+    for (const [key, filename] of fileEntries) {
+      const match = byName[filename.toUpperCase()];
+      if (match) {
+        blobMap[key] = match;
+      } else if (!isOpt(key)) {
+        missing.push(filename + ' (not found in selection)');
+      }
+    }
+    if (missing.length > 0) {
+      showError(null, missing, true);
+      return;
+    }
+    for (const [key, filename] of fileEntries) {
+      if (blobMap[key]) saveBlobToCache(filename, blobMap[key]);
+    }
+    await loadFromBlobMap(blobMap);
+  }
+
+  document.getElementById('btn-folder').addEventListener('click', () => inputFolder.click());
+  document.getElementById('btn-files').addEventListener('click', () => inputFiles.click());
+  inputFolder.addEventListener('change', e => {
+    if (e.target.files && e.target.files.length) handleUserFiles(e.target.files);
+  });
+  inputFiles.addEventListener('change', e => {
+    if (e.target.files && e.target.files.length) handleUserFiles(e.target.files);
+  });
+
+  window.addEventListener('dragover', e => { e.preventDefault(); dropCard.classList.add('dragover'); });
+  window.addEventListener('dragleave', () => { dropCard.classList.remove('dragover'); });
+  window.addEventListener('drop', e => {
+    e.preventDefault();
+    dropCard.classList.remove('dragover');
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+      handleUserFiles(e.dataTransfer.files);
+    }
+  });
+
+  (function tryDirectLoad() {
+    const failedFiles = [];
+    const total = fileEntries.length;
+    let loadedCount = 0;
+    let skipped = 0;
+    let corsBlocked = false;
+
+    function finishIfDone() {
+      if (loadedCount + skipped === total && failedFiles.length === 0) {
+        ready = true;
+        hideError();
+      }
+    }
+
+    fileEntries.forEach(([key, filename]) => {
+      const img = new Image();
+      img.onload = async () => {
+        if (key === 'base' && img.naturalWidth > 0 && img.naturalHeight > 0) {
+          imgWidth = img.naturalWidth;
+          imgHeight = img.naturalHeight;
+        }
+        try {
+          textures[key] = createImageTexture(img, key);
+          loadedCount++;
+          finishIfDone();
+        } catch (e) {
+          corsBlocked = true;
+          failedFiles.push(filename + ' (blocked by browser file:// CORS policy)');
+          if (failedFiles.length + loadedCount + skipped === total) {
+            const cached = await loadBlobsFromCache();
+            if (cached) {
+              try {
+                await loadFromBlobMap(cached);
+                return;
+              } catch (_) {}
+            }
+            showError(null, failedFiles, true);
+          }
+        }
+      };
+      img.onerror = () => {
+        if (isOpt(key)) {
+          skipped++;
+          finishIfDone();
+          return;
+        }
+        failedFiles.push(filename + ' (missing from folder)');
+        if (failedFiles.length + loadedCount + skipped === total) {
+          showError(null, failedFiles, corsBlocked);
+        }
+      };
+      img.src = filename;
+    });
+  })();
+
+  // ---- Hidden dark-mode toggle (Alt + click in the top-right corner, nothing is drawn) ----
+  let darkOn = false;
+  try {
+    if (CFG.dark.remember && localStorage.getItem('glitterDarkMode') === '1') darkOn = true;
+  } catch (_) {}
+  let fadePhase = 0;
+  let fade = 1.0;
+  let altHeld = false;
+
+  function toggleDark() {
+    if (!textures.dark || fadePhase !== 0) return;
+    fadePhase = 1;
+  }
+
+  window.addEventListener('keydown', e => { if (e.key === 'Alt') altHeld = true; });
+  window.addEventListener('keyup', e => { if (e.key === 'Alt') altHeld = false; });
+  window.addEventListener('blur', () => { altHeld = false; });
+
+  let rawMouseX = 0.5;
+  let rawMouseY = 0.5;
+  let currMouseX = 0.5;
+  let currMouseY = 0.5;
+  let prevMouseX = 0.5;
+  let prevMouseY = 0.5;
+  let smoothParallaxX = 0.5;
+  let smoothParallaxY = 0.5;
+  let hasInput = false;
+  let isPointerDown = false;
+  let clickPulse = 0.0;
+  let lightActive = 0.35;
+  let lastInputTime = performance.now();
+
+  function updatePointer(clientX, clientY) {
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    // Support physical desktop pixels passed from run_wallpaper.py on Windows DPI-scaled screens
+    const dpr = window.devicePixelRatio || 1;
+    const x = (clientX > w + 2 && dpr > 1) ? clientX / dpr : clientX;
+    const y = (clientY > h + 2 && dpr > 1) ? clientY / dpr : clientY;
+    const nx = Math.min(1, Math.max(0, x / w));
+    const ny = Math.min(1, Math.max(0, 1.0 - y / h));
+    if (!hasInput) {
+      hasInput = true;
+      currMouseX = prevMouseX = nx;
+      currMouseY = prevMouseY = ny;
+    }
+    rawMouseX = nx;
+    rawMouseY = ny;
+    lastInputTime = performance.now();
+  }
+  window.updatePointer = updatePointer;
+
+  window.addEventListener('mousemove', e => { updatePointer(e.clientX, e.clientY); }, { passive: true });
+  window.addEventListener('mousedown', e => {
+    updatePointer(e.clientX, e.clientY);
+    const inSecretZone = e.clientX > window.innerWidth - CFG.dark.zonePx && e.clientY < CFG.dark.zonePx;
+    if (inSecretZone && (e.altKey || altHeld)) {
+      toggleDark();
+      return;
+    }
+    isPointerDown = true;
+    clickPulse = 1.0;
+  }, { passive: true });
+  window.addEventListener('mouseup', () => { isPointerDown = false; }, { passive: true });
+  window.addEventListener('touchstart', e => {
+    if (e.touches.length > 0) {
+      updatePointer(e.touches[0].clientX, e.touches[0].clientY);
+      isPointerDown = true;
+      clickPulse = 1.0;
+    }
+  }, { passive: true });
+  window.addEventListener('touchmove', e => {
+    if (e.touches.length > 0) updatePointer(e.touches[0].clientX, e.touches[0].clientY);
+  }, { passive: true });
+  window.addEventListener('touchend', () => { isPointerDown = false; }, { passive: true });
+
+  function bindQuad(prog) {
+    gl.useProgram(prog);
+    gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+    const loc = gl.getAttribLocation(prog, 'aPos');
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  }
+
+  let lastFrameTime = performance.now();
+
+  function render(now) {
+    requestAnimationFrame(render);
+    if (!ready) return;
+
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameTime) * 0.001));
+    lastFrameTime = now;
+    const dt60 = dt * 60.0;
+    const tSec = now * 0.001;
+
+    // dark-mode fade: out -> swap -> in
+    if (fadePhase === 1) {
+      fade -= dt / Math.max(0.01, CFG.dark.fadeOut);
+      if (fade <= 0.0) {
+        fade = 0.0;
+        darkOn = !darkOn;
+        try { if (CFG.dark.remember) localStorage.setItem('glitterDarkMode', darkOn ? '1' : '0'); } catch (_) {}
+        fadePhase = 2;
+      }
+    } else if (fadePhase === 2) {
+      fade += dt / Math.max(0.01, CFG.dark.fadeIn);
+      if (fade >= 1.0) {
+        fade = 1.0;
+        fadePhase = 0;
+      }
+    }
+    const fadeEased = fade * fade * (3.0 - 2.0 * fade);
+    const useDark = darkOn && !!textures.dark;
+
+    const timeSinceInput = now - lastInputTime;
+    const rawIdle = Math.min(1.0, Math.max(0.0, (timeSinceInput - CFG.idle.delayMs) / 2200.0));
+    const idleBlend = rawIdle * rawIdle * (3.0 - 2.0 * rawIdle);
+
+    const idleX = 0.5 + Math.sin(tSec * CFG.idle.speed) * CFG.idle.amplitudeX * Math.cos(tSec * CFG.idle.speed * 0.37);
+    const idleY = 0.5 + Math.cos(tSec * CFG.idle.speed * 0.71) * CFG.idle.amplitudeY;
+
+    const targetX = rawMouseX * (1.0 - idleBlend) + idleX * idleBlend;
+    const targetY = rawMouseY * (1.0 - idleBlend) + idleY * idleBlend;
+
+    // Framerate-independent exponential smoothing (silky on 60Hz, 120Hz, 144Hz, 240Hz)
+    const cursorAlpha = 1.0 - Math.pow(1.0 - 0.42, dt60);
+    const parAlpha = 1.0 - Math.pow(1.0 - CFG.parallax.smoothing, dt60);
+
+    prevMouseX = currMouseX;
+    prevMouseY = currMouseY;
+    currMouseX += (targetX - currMouseX) * cursorAlpha;
+    currMouseY += (targetY - currMouseY) * cursorAlpha;
+
+    smoothParallaxX += (currMouseX - smoothParallaxX) * parAlpha;
+    smoothParallaxY += (currMouseY - smoothParallaxY) * parAlpha;
+
+    const aspect = canvas.width / Math.max(1, canvas.height);
+    const dx = (currMouseX - prevMouseX) * aspect;
+    const dy = (currMouseY - prevMouseY);
+    const frameDist = Math.hypot(dx, dy);
+    const cursorSpeed = Math.min(1.5, frameDist / Math.max(0.008, dt) * 0.32);
+
+    const velScale = CFG.strength.velocityScale / Math.max(0.35, dt60);
+    const velX = Math.max(-1.0, Math.min(1.0, (currMouseX - prevMouseX) * velScale));
+    const velY = Math.max(-1.0, Math.min(1.0, (currMouseY - prevMouseY) * velScale));
+
+    if (isPointerDown) {
+      clickPulse = Math.min(1.0, clickPulse + dt * 2.5);
+    } else {
+      clickPulse *= Math.pow(0.04, dt);
+      if (clickPulse < 0.002) clickPulse = 0.0;
+    }
+
+    // Smooth lighting intensity (never drops to dead flat 0, never causes parallax stutter!)
+    const targetLightActive = Math.min(
+      1.0,
+      0.35 + cursorSpeed * 1.45 + (isPointerDown ? 0.65 : 0.0) + idleBlend * 0.30
+    );
+    const lightAlpha = 1.0 - Math.pow(1.0 - (targetLightActive > lightActive ? 0.14 : 0.045), dt60);
+    lightActive += (targetLightActive - lightActive) * lightAlpha;
+
+    const moveFactor = Math.min(1.0, frameDist * 24.0);
+    const idleLift = idleBlend * CFG.idle.liftStrength * 0.15;
+    const hoverFactor = (hasInput && idleBlend < 0.5) ? CFG.strength.hoverLift * moveFactor : 0.0;
+    const brushStrength = Math.min(1.0, moveFactor * CFG.strength.brushHeight + hoverFactor + idleLift + clickPulse * CFG.strength.clickHeight * 0.34);
+
+    // ---- Pass 1: Fluid Glitter Wave Simulation ----
+    const srcTarget = simTargets[simIdx];
+    const dstTarget = simTargets[1 - simIdx];
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, dstTarget.fbo);
+    gl.viewport(0, 0, simWidth, simHeight);
+    bindQuad(simProg);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, srcTarget.tex);
+    gl.uniform1i(simUni.uPrevSim, 0);
+
+    gl.uniform2f(simUni.uTexelSize, 1.0 / simWidth, 1.0 / simHeight);
+    gl.uniform1f(simUni.uAspect, aspect);
+    gl.uniform2f(simUni.uPrevMouse, prevMouseX, prevMouseY);
+    gl.uniform2f(simUni.uCurrMouse, currMouseX, currMouseY);
+    gl.uniform2f(simUni.uMouseVel, velX, velY);
+    gl.uniform1f(simUni.uBrushRadius, CFG.radius.brush * (isPointerDown ? CFG.radius.clickMultiplier : 1.0));
+    gl.uniform1f(simUni.uBrushStrength, brushStrength);
+    gl.uniform1f(simUni.uClickPulse, clickPulse);
+    gl.uniform1f(simUni.uHeightDecay, Math.pow(CFG.lift.heightDecay, dt60));
+    gl.uniform1f(simUni.uVelDecay, Math.pow(CFG.lift.velocityDecay, dt60));
+    gl.uniform1f(simUni.uDtScale, Math.min(2.0, dt60));
+    gl.uniform1f(simUni.uHalfFloat, useHalfFloat ? 1.0 : 0.0);
+
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    simIdx = 1 - simIdx;
+
+    // ---- Pass 2: Full-Resolution Raymarched 3D Wallpaper Composite ----
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    bindQuad(mainProg);
+
+    const screenAspect = canvas.width / Math.max(1, canvas.height);
+    const imageAspect = imgWidth / Math.max(1, imgHeight);
+    let coverX = 1.0;
+    let coverY = 1.0;
+    if (screenAspect > imageAspect) { coverY = imageAspect / screenAspect; }
+    else { coverX = screenAspect / imageAspect; }
+
+    const activeBaseTex = useDark ? textures.dark : textures.base;
+    const activeBgTex = (useDark && textures.bgDark) ? textures.bgDark : textures.bg;
+
+    const texList = [
+      activeBaseTex, activeBgTex, textures.depth, textures.normal, textures.mask, textures.glitter
+    ];
+    const uniNames = ['uBase', 'uBg', 'uDepth', 'uNormal', 'uMask', 'uGlitter'];
+    for (let i = 0; i < texList.length; i++) {
+      gl.activeTexture(gl.TEXTURE0 + i);
+      gl.bindTexture(gl.TEXTURE_2D, texList[i]);
+      gl.uniform1i(mainUni[uniNames[i]], i);
+    }
+    gl.activeTexture(gl.TEXTURE6);
+    gl.bindTexture(gl.TEXTURE_2D, dstTarget.tex);
+    gl.uniform1i(mainUni.uSim, 6);
+    gl.activeTexture(gl.TEXTURE7);
+    gl.bindTexture(gl.TEXTURE_2D, textures.rough);
+    gl.uniform1i(mainUni.uRough, 7);
+
+    // If true dark background plate is present, tint is [1,1,1]; otherwise fallback tint
+    let tint = [1.0, 1.0, 1.0];
+    if (useDark && !textures.bgDark) {
+      if (avgBase && avgDark) {
+        tint = avgDark.map((v, i) => Math.min(1.5, v / Math.max(avgBase[i], 0.02)));
+      } else {
+        tint = [0.164, 0.055, 0.085];
+      }
+    }
+    gl.uniform3f(mainUni.uPlateTint, tint[0], tint[1], tint[2]);
+    gl.uniform1f(mainUni.uFade, fadeEased);
+    gl.uniform1f(mainUni.uHalfFloat, useHalfFloat ? 1.0 : 0.0);
+    gl.uniform1f(mainUni.uIsDark, useDark ? 1.0 : 0.0);
+
+    gl.uniform2f(mainUni.uCoverScale, coverX, coverY);
+    gl.uniform2f(mainUni.uSimTexel, 1.0 / simWidth, 1.0 / simHeight);
+    gl.uniform2f(mainUni.uImgTexel, 1.0 / imgWidth, 1.0 / imgHeight);
+    gl.uniform1f(mainUni.uAspect, aspect);
+    gl.uniform1f(mainUni.uTime, tSec);
+
+    gl.uniform2f(mainUni.uCursor, currMouseX, currMouseY);
+
+    // Decoupled smooth 3D parallax + subtle organic breathing micro-motion
+    const rangeX = CFG.parallax.rangeX;
+    const rangeY = CFG.parallax.rangeY;
+    const parX = Math.max(-rangeX, Math.min(rangeX, smoothParallaxX - 0.5));
+    const parY = Math.max(-rangeY, Math.min(rangeY, smoothParallaxY - 0.5));
+    const breathY = Math.sin(tSec * CFG.parallax.breathSpeed) * CFG.parallax.breathAmp;
+    const breathX = Math.cos(tSec * CFG.parallax.breathSpeed * 0.57) * CFG.parallax.breathAmp * 0.5;
+    const paraX = parX * CFG.parallax.strength + breathX;
+    const paraY = parY * CFG.parallax.strength + breathY;
+
+    gl.uniform2f(mainUni.uParallaxOffset, paraX, paraY);
+    gl.uniform1f(mainUni.uParGain, CFG.parallax.gain);
+    gl.uniform1f(mainUni.uDepthRef, depthRef);
+    gl.uniform1f(mainUni.uCursorSpeed, cursorSpeed);
+    gl.uniform1f(mainUni.uLightActive, lightActive);
+
+    gl.uniform1f(mainUni.uBodyRise, CFG.parallax.bodyRise);
+    gl.uniform1f(mainUni.uLiftDisplace, CFG.lift.displace);
+    gl.uniform1f(mainUni.uRidgeStrength, CFG.lift.ridgeStrength);
+    gl.uniform1f(mainUni.uLiftBrighten, CFG.lift.brighten);
+    gl.uniform1f(mainUni.uEdgePileStrength, CFG.lift.edgePileStrength);
+
+    gl.uniform1f(mainUni.uSmearStrength, CFG.smear.strength);
+    gl.uniform1f(mainUni.uGrainScatter, CFG.smear.grainScatter);
+
+    gl.uniform1f(mainUni.uSparkleRadius, CFG.radius.cursorSparkle);
+    gl.uniform1f(mainUni.uSparkleDensity, CFG.sparkle.density);
+    gl.uniform1f(mainUni.uHeroDensity, CFG.sparkle.heroDensity);
+    gl.uniform1f(mainUni.uSparkleSpeed, CFG.sparkle.speed);
+    gl.uniform1f(mainUni.uSparkleBase, CFG.sparkle.baseIntensity);
+    gl.uniform1f(mainUni.uSparkleCursorBoost, CFG.sparkle.cursorBoost);
+    gl.uniform1f(mainUni.uSparkleLiftBoost, CFG.sparkle.liftBoost);
+    gl.uniform1f(mainUni.uSparkleSpeedBoost, CFG.sparkle.speedBoost);
+
+    gl.uniform1f(mainUni.uNormalLightStrength, CFG.strength.normalLight);
+    gl.uniform1f(mainUni.uNormalSpecStrength, CFG.strength.normalSpec);
+    gl.uniform1f(mainUni.uRimStrength, CFG.strength.rimStrength);
+    gl.uniform1f(mainUni.uNormalFlipY, CFG.normalFlipY ? 1.0 : 0.0);
+
+    gl.uniform1f(mainUni.uContactShadow, CFG.shadow.contactStrength);
+    gl.uniform1f(mainUni.uContactSpread, CFG.shadow.contactSpread);
+    gl.uniform1f(mainUni.uSelfShadow, CFG.shadow.selfShadow);
+
+    gl.uniform1f(mainUni.uSpecMin, CFG.rough.specMin);
+    gl.uniform1f(mainUni.uSpecMax, CFG.rough.specMax);
+    gl.uniform1f(mainUni.uSkinSheen, CFG.rough.skinSheen);
+    gl.uniform1f(mainUni.uJewelSparkle, CFG.rough.jewelSparkle);
+    gl.uniform1f(mainUni.uGlitterRough, CFG.rough.glitterInfluence);
+
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+  }
+
+  requestAnimationFrame(render);
+})();
+</script>
+</body>
+</html>
